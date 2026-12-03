@@ -52,7 +52,11 @@
             background: #cbd5e1;
             border-radius: 4px;
         }
-    </style>
+        /* La navegaci�n debe seguir ocultando y mostrando pantallas aunque Tailwind CDN no cargue. */
+        .hidden { display: none !important; }
+        @media (min-width: 768px) {
+            #sidebar { display: flex !important; }
+        }    </style>
 </head>
 <body class="bg-slate-100 text-slate-800 font-sans antialiased min-h-screen flex flex-col md:flex-row custom-scrollbar">
 
@@ -580,7 +584,47 @@ Pagos de cuotas</h4>
 
     <!-- LOGICA JAVASCRIPT GLOBAL Y ESTADO SIMULADO -->
     <script>
-        // ESTADO GLOBAL DE DATOS (SIMULACIÓN BD RELACIONAL Y NOSQL)
+        const API_BASE_URL = 'http://localhost:3000/api';
+
+        async function apiRequest(path, options = {}) {
+            let response;
+            try {
+                response = await fetch(`${API_BASE_URL}${path}`, {
+                    ...options,
+                    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }
+                });
+            } catch (error) {
+                throw new Error('No se pudo conectar con el backend. Verifica que esté activo en http://localhost:3000.');
+            }
+
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                const detail = body.error || `Error HTTP ${response.status}`;
+                throw new Error(detail);
+            }
+            return body;
+        }
+
+        function setFormBusy(form, busy, label) {
+            const button = form.querySelector('button[type="submit"]');
+            if (!button) return;
+            if (busy) {
+                button.dataset.originalHtml = button.innerHTML;
+                button.disabled = true;
+                button.classList.add('opacity-60', 'cursor-wait');
+                button.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>${label}</span>`;
+            } else {
+                button.disabled = false;
+                button.classList.remove('opacity-60', 'cursor-wait');
+                if (button.dataset.originalHtml) button.innerHTML = button.dataset.originalHtml;
+            }
+        }
+
+        function showFormError(error) {
+            showToast(`Error al guardar: ${error.message}`);
+        }
+
+        // Estado de presentación para catálogos que aún no tienen endpoints de lectura.
         const mockData = {
             users: [
                 { id: 1, name: "Dra. Claudia Morales", email: "c.morales@sanamente.org", role: "Administrador", spec: "Dirección Médica", shift: "Completo" },
@@ -664,15 +708,49 @@ Pagos de cuotas</h4>
         let chartPayments = null;
 
         // INICIALIZACIÓN DE LA APLICACIÓN
-        window.onload = function() {
+        window.onload = async function() {
             renderPatientsGrid();
             renderSpecialistsGrid();
             renderPaymentsTable();
             initCharts();
-            loadPatientTimeline(1);
+            await loadPatientsFromDatabase();
+            const initialPatientId = document.getElementById('timeline-patient-select').value;
+            if (initialPatientId) await loadPatientTimeline(initialPatientId);
         };
 
-        // --- MANEJO DE AUTENTICACIÓN (PANTALLA 1) ---
+        async function loadPatientsFromDatabase() {
+            try {
+                const response = await apiRequest('/sql/pacientes');
+                if (!Array.isArray(response.data) || response.data.length === 0) return;
+                mockData.patients = response.data;
+                renderPatientsGrid();
+                renderPatientSelectors();
+            } catch (error) {
+                console.error('No se pudieron cargar los pacientes guardados:', error);
+            }
+        }
+
+        function renderPatientSelectors() {
+            const patients = mockData.patients;
+            ['nosql-patient-select', 'timeline-patient-select'].forEach(selectId => {
+                const select = document.getElementById(selectId);
+                const previousValue = select.value;
+                select.innerHTML = '';
+                patients.forEach(patient => {
+                    const option = document.createElement('option');
+                    option.value = patient.id;
+                    option.textContent = selectId === 'nosql-patient-select'
+                        ? `${patient.name} (Sustancia: ${patient.addiction})`
+                        : `${patient.name} — Folio #${patient.id}`;
+                    select.appendChild(option);
+                });
+                if (patients.some(patient => String(patient.id) === previousValue)) {
+                    select.value = previousValue;
+                } else if (patients.length) {
+                    select.value = patients[0].id;
+                }
+            });
+        }
         function autoFillLogin() {
             const val = document.getElementById('login-user-select').value;
             const emailInput = document.getElementById('login-email');
@@ -893,19 +971,39 @@ Pagos de cuotas</h4>
                         </div>
                     </div>
 
-                    <div class="pt-2 border-t border-slate-100 flex gap-2">
+                    <div class="pt-2 border-t border-slate-100 flex flex-wrap gap-2">
                         <button onclick="navigateTo('screen-6'); loadPatientTimeline(${p.id});" class="flex-1 py-2 bg-teal-50 hover:bg-teal-600 hover:text-white text-teal-700 text-xs font-bold rounded-xl transition text-center">
                             Ver Expediente
                         </button>
                         <button onclick="navigateTo('screen-5')" class="py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition">
-                            + Bitácora
-                        </button>
+                            + Bitacora</button>
+                        ${p.hasAdmission && p.status !== 'Alta'
+                            ? `<button onclick="dischargePatient(${p.id})" class="w-full py-2 bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-700 text-xs font-bold rounded-xl transition"><i class="fa-solid fa-user-check mr-1"></i>Dar de alta medica</button>`
+                            : p.status === 'Alta'
+                                ? '<span class="w-full py-2 text-center bg-blue-50 text-blue-700 text-xs font-bold rounded-xl">Alta medica</span>'
+                                : ''}
                     </div>
                 `;
                 grid.appendChild(card);
             });
         }
 
+        async function dischargePatient(patientId) {
+            const patient = mockData.patients.find(item => String(item.id) === String(patientId));
+            if (!patient || patient.status === 'Alta' || !patient.hasAdmission) return;
+
+            try {
+                await apiRequest(`/sql/pacientes/${encodeURIComponent(patientId)}/alta`, { method: 'PATCH' });
+                patient.status = 'Alta';
+                patient.hasAdmission = true;
+                patient.date = new Date().toISOString().slice(0, 10);
+                renderPatientsGrid();
+                filterPatientsList();
+                showToast(`${patient.name} fue dado/a de alta medica`);
+            } catch (error) {
+                showFormError(error);
+            }
+        }
         function filterPatientsList() {
             const query = document.getElementById('patient-search').value.toLowerCase();
             const statusFilter = document.getElementById('patient-status-filter').value;
@@ -947,60 +1045,70 @@ Pagos de cuotas</h4>
         }
 
         // --- PANTALLA 4: PROCESO TRANSACCIONAL SQL ---
-        function processInternmentTransaction(e) {
+        async function processInternmentTransaction(e) {
             e.preventDefault();
-            
+            const form = e.currentTarget;
+            setFormBusy(form, true, 'Guardando en PostgreSQL...');
+
             const name = document.getElementById('sql-patient-name').value;
             const dob = document.getElementById('sql-patient-dob').value;
             const tutorSelect = document.getElementById('sql-tutor-select');
-            const tutorId = parseInt(tutorSelect.value);
             const tutorName = tutorSelect.options[tutorSelect.selectedIndex].text.split('(')[0].trim();
             const treatment = document.getElementById('sql-treatment-type').value;
             const amount = parseFloat(document.getElementById('sql-fee-amount').value);
-
-            // SIMULAR INSERCIÓN EN TABLA PACIENTES
-            const newId = mockData.patients.length + 1;
-            const newPatient = {
-                id: newId,
-                name: name,
-                dob: dob,
-                tutorId: tutorId,
-                tutorName: tutorName,
-                status: "En tratamiento",
-                addiction: treatment,
-                bed: `Cama ${15 + newId}`,
-                date: new Date().toISOString().split('T')[0]
+            const releaseDate = document.getElementById('sql-release-date').value;
+            const today = new Date().toISOString().slice(0, 10);
+            const userOptions = {
+                '4': { nombre: 'Ing. Carlos Mendoza', email: 'carlos.mendoza@gmail.com' },
+                '5': { nombre: 'Sra. Beatriz Juárez', email: 'b.juarez@outlook.com' },
+                '6': { nombre: 'Lic. Fernando Castro', email: 'f.castro@sanamente.org' }
             };
-            mockData.patients.push(newPatient);
-
-            // SIMULAR INSERCIÓN EN TABLA PAGOS_CUOTAS
-            mockData.payments.push({
-                id: 100 + mockData.payments.length + 1,
-                patientName: name,
-                tutorName: tutorName,
-                amount: amount,
-                dueDate: document.getElementById('sql-release-date').value,
-                status: "Pendiente",
-                method: "Suscripción Contrato"
-            });
-
-            // SIMULAR EXPEDIENTE VACÍO EN NOSQL
-            mockData.clinicalRecords[newId] = {
-                substances: [treatment],
-                conditions: ["Evaluación de ingreso reciente"],
-                phases: [
-                    { name: "Fase 1: Desintoxicación", status: "En proceso", progress: "10%" },
-                    { name: "Fase 2: Psicoterapia", status: "Pendiente", progress: "0%" }
-                ],
-                logs: []
+            const selectedUser = userOptions[tutorSelect.value];
+            const payload = {
+                user: { ...selectedUser, telefono: null },
+                patient: { nombre: name, fechaNacimiento: dob, diagnostico: treatment },
+                stay: { fechaIngreso: today, fechaSalida: releaseDate, estado: 'activo' },
+                contract: { montoTotal: amount, fechaInicio: today, fechaFin: releaseDate, estado: 'vigente' },
+                payment: { monto: amount, fechaVencimiento: releaseDate, estado: 'pendiente' }
             };
 
-            renderPatientsGrid();
-            renderPaymentsTable();
-            updateChartsData();
+            try {
+                const result = await apiRequest('/sql/internamientos', {
+                    method: 'POST', body: JSON.stringify(payload)
+                });
+                const patientId = result.paciente.id;
+                const patient = {
+                    id: patientId, name, dob, tutorId: tutorSelect.value, tutorName,
+                    status: 'En tratamiento', addiction: treatment, bed: 'Por asignar', date: today, hasAdmission: true
+                };
+                mockData.patients.push(patient);
+                renderPatientSelectors();
+                
+                mockData.payments.push({
+                    id: result.cuotaInicial.id, patientName: name, tutorName, amount,
+                    dueDate: releaseDate, status: 'Pendiente', method: 'Suscripción Contrato'
+                });
+                renderPatientsGrid();
+                renderPaymentsTable();
+                updateChartsData();
 
-            showToast(` Internamiento registrado. Contrato activado y pago emitido.`);
-            navigateTo('screen-2');
+                let notice = 'Internamiento, contrato y cuota guardados en PostgreSQL.';
+                try {
+                    await apiRequest(`/nosql/expedientes/${encodeURIComponent(patientId)}`, {
+                        method: 'PUT',
+                        body: JSON.stringify({ diagnostico: treatment, antecedentes: { tratamientoIngreso: treatment } })
+                    });
+                } catch (mongoError) {
+                    notice += ` Expediente MongoDB pendiente: ${mongoError.message}`;
+                }
+                showToast(notice);
+                form.reset();
+                navigateTo('screen-2');
+            } catch (error) {
+                showFormError(error);
+            } finally {
+                setFormBusy(form, false);
+            }
         }
 
         // --- PANTALLA 5: REGISTRO NOSQL FLEXIBLE ---
@@ -1029,8 +1137,10 @@ Pagos de cuotas</h4>
             container.appendChild(div);
         }
 
-        function saveNoSQLLog(e) {
+        async function saveNoSQLLog(e) {
             e.preventDefault();
+            const form = e.currentTarget;
+            setFormBusy(form, true, 'Guardando en MongoDB...');
             const patientId = document.getElementById('nosql-patient-select').value;
             const anxiety = document.getElementById('nosql-anxiety-range').value;
             const therapy = document.getElementById('nosql-therapy-notes').value || "Sin notas de terapia.";
@@ -1041,76 +1151,99 @@ Pagos de cuotas</h4>
             document.querySelectorAll('#meds-tags-container span').forEach(el => {
                 meds.push(el.innerText.trim());
             });
+            const customFields = {};
+            document.querySelectorAll('#custom-fields-container > div').forEach(row => {
+                const [keyInput, valueInput] = row.querySelectorAll('input');
+                const key = keyInput?.value.trim();
+                if (key) customFields[key] = valueInput?.value.trim() || '';
+            });
 
-            const newLog = {
-                date: new Date().toLocaleString(),
-                doctor: activeRole.includes('Médico') ? "Dr. Roberto Silva" : "Lic. Mariana Ríos",
-                anxiety: parseInt(anxiety),
-                meds: meds.length ? meds : ["Ninguno"],
-                notes: therapy,
-                crisis: crisis
+            const payload = {
+                fecha: new Date().toISOString(),
+                nivelAnsiedad: Number(anxiety),
+                medicamentos: (meds.length ? meds : ['Ninguno']).map(nombre => ({ nombre })),
+                notasTerapia: therapy,
+                crisis: { ocurrio: !/sin crisis|ninguna/i.test(crisis), descripcion: crisis },
+                camposExtra: { profesional: activeRole, ...customFields }
             };
 
-            if(!mockData.clinicalRecords[patientId]) {
-                mockData.clinicalRecords[patientId] = { substances: [], conditions: [], phases: [], logs: [] };
+            try {
+                await apiRequest(`/nosql/expedientes/${encodeURIComponent(patientId)}/bitacoras`, {
+                    method: 'POST', body: JSON.stringify(payload)
+                });
+                showToast('Nota clínica guardada en MongoDB.');
+                form.reset();
+                navigateTo('screen-6');
+                document.getElementById('timeline-patient-select').value = patientId;
+                await loadPatientTimeline(patientId);
+            } catch (error) {
+                showFormError(error);
+            } finally {
+                setFormBusy(form, false);
             }
-
-            mockData.clinicalRecords[patientId].logs.unshift(newLog);
-            showToast("Nota clínica guardada correctamente.");
-            
-            // Redireccionar al historial
-            navigateTo('screen-6');
-            document.getElementById('timeline-patient-select').value = patientId;
-            loadPatientTimeline(patientId);
         }
 
         // --- PANTALLA 6: CARGAR TIMELINE NOSQL ---
-        function loadPatientTimeline(patientId) {
-            const record = mockData.clinicalRecords[patientId] || { substances: [], conditions: [], phases: [], logs: [] };
+        async function loadPatientTimeline(patientId) {
+            const substContainer = document.getElementById('timeline-substances');
+            const condContainer = document.getElementById('timeline-conditions');
+            const phasesContainer = document.getElementById('timeline-treatment-phases');
+            const logsContainer = document.getElementById('timeline-logs-container');
+            logsContainer.innerHTML = '<p class="text-xs text-slate-400">Cargando expediente...</p>';
+            let record;
+            try {
+                record = await apiRequest(`/nosql/expedientes/${encodeURIComponent(patientId)}/timeline`);
+            } catch (error) {
+                substContainer.innerHTML = '';
+                condContainer.innerHTML = '';
+                phasesContainer.innerHTML = '';
+                logsContainer.innerHTML = `<p class="text-xs text-rose-600">${error.message}</p>`;
+                return;
+            }
 
             // Sustancias
-            const substContainer = document.getElementById('timeline-substances');
-            substContainer.innerHTML = record.substances.map(s => `<span class="bg-teal-50 text-teal-800 border border-teal-200 text-[11px] px-2 py-0.5 rounded-full font-medium">${s}</span>`).join('') || '<span class="text-xs text-slate-400">Ninguna registrada</span>';
+            const substances = record.antecedentes?.sustancias || [];
+            substContainer.innerHTML = substances.map(s => `<span class="bg-teal-50 text-teal-800 border border-teal-200 text-[11px] px-2 py-0.5 rounded-full font-medium">${s}</span>`).join('') || '<span class="text-xs text-slate-400">No capturadas en el expediente</span>';
 
             // Antecedentes
-            const condContainer = document.getElementById('timeline-conditions');
-            condContainer.innerHTML = record.conditions.map(c => `<p><i class="fa-solid fa-angle-right text-teal-600 mr-1"></i>${c}</p>`).join('') || '<p class="text-slate-400">Sin antecedentes</p>';
+            const conditions = [record.diagnostico ? `Diagnóstico / tratamiento: ${record.diagnostico}` : null, ...(record.alergias || []).map(item => `Alergia: ${item}`), ...(record.antecedentes?.condiciones || [])].filter(Boolean);
+            condContainer.innerHTML = conditions.map(c => `<p><i class="fa-solid fa-angle-right text-teal-600 mr-1"></i>${c}</p>`).join('') || '<p class="text-slate-400">Sin antecedentes</p>';
 
             // Fases
-            const phasesContainer = document.getElementById('timeline-treatment-phases');
-            phasesContainer.innerHTML = record.phases.map(f => `
+            const phases = record.antecedentes?.fases || [];
+            phasesContainer.innerHTML = phases.map(f => `
                 <div class="bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs">
                     <p class="font-bold text-slate-800">${f.name}</p>
                     <p class="text-[10px] text-teal-700 font-medium mt-1">${f.status} (${f.progress})</p>
                 </div>
-            `).join('') || '<p class="text-xs text-slate-400">Sin fases asignadas</p>';
+            `).join('') || '<p class="text-xs text-slate-400">El plan de fases aún no se ha registrado.</p>';
 
             // Timeline Logs
-            const logsContainer = document.getElementById('timeline-logs-container');
             logsContainer.innerHTML = '';
 
-            if(record.logs.length === 0) {
+            if((record.timeline || []).length === 0) {
                 logsContainer.innerHTML = `<p class="text-xs text-slate-400 italic">No hay bitácoras registradas para este paciente.</p>`;
                 return;
             }
 
-            record.logs.forEach(log => {
+            record.timeline.forEach(log => {
+                const medications = (log.medicamentos || []).map(m => m.nombre).join(', ') || 'Ninguno';
                 const item = document.createElement('div');
                 item.className = "relative group";
                 item.innerHTML = `
                     <div class="absolute -left-[31px] top-1.5 w-4 h-4 rounded-full bg-teal-600 border-4 border-white shadow"></div>
                     <div class="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-2">
                         <div class="flex justify-between items-center">
-                            <span class="text-xs font-bold text-slate-800">${log.doctor}</span>
-                            <span class="text-[10px] text-slate-400 font-mono">${log.date}</span>
+                            <span class="text-xs font-bold text-slate-800">${log.camposExtra?.profesional || 'Equipo clínico'}</span>
+                            <span class="text-[10px] text-slate-400 font-mono">${new Date(log.fecha).toLocaleString()}</span>
                         </div>
                         <div class="flex gap-2 items-center">
                             <span class="text-xs font-semibold text-slate-600">Nivel Ansiedad:</span>
-                            <span class="text-xs font-bold px-2 py-0.5 rounded bg-teal-100 text-teal-800">${log.anxiety} / 10</span>
+                            <span class="text-xs font-bold px-2 py-0.5 rounded bg-teal-100 text-teal-800">${log.nivelAnsiedad} / 10</span>
                         </div>
-                        <p class="text-xs text-slate-600"><strong>Notas Terapia:</strong> ${log.notes}</p>
-                        <p class="text-xs text-slate-500"><strong>Medicamentos:</strong> ${log.meds.join(', ')}</p>
-                        <p class="text-xs text-amber-700 bg-amber-50 p-2 rounded-lg border border-amber-100"><strong>Crisis / Observación:</strong> ${log.crisis}</p>
+                        <p class="text-xs text-slate-600"><strong>Notas Terapia:</strong> ${log.notasTerapia || ''}</p>
+                        <p class="text-xs text-slate-500"><strong>Medicamentos:</strong> ${medications}</p>
+                        <p class="text-xs text-amber-700 bg-amber-50 p-2 rounded-lg border border-amber-100"><strong>Crisis / Observación:</strong> ${log.crisis?.descripcion || 'Ninguna.'}</p>
                     </div>
                 `;
                 logsContainer.appendChild(item);
