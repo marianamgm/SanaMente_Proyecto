@@ -1,0 +1,55 @@
+<section id="screen-6" class="screen-content space-y-6 hidden">
+
+                <!-- SELECTOR DE PACIENTE PARA EXPEDIENTE -->
+                <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row justify-between items-center gap-4">
+                    <div class="flex items-center gap-3 w-full sm:w-auto">
+                        <span class="text-xs font-bold text-slate-600 shrink-0">Seleccionar Paciente:</span>
+                        <select id="timeline-patient-select" onchange="loadPatientTimeline(this.value)" class="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 w-full">
+                            <option value="1">Carlos Mendoza — Folio #FOL-101</option>
+                            <option value="2">Laura Gómez — Folio #FOL-102</option>
+                            <option value="3">Fernando Rincón — Folio #FOL-103</option>
+                        </select>
+                    </div>
+                    <span class="text-xs text-slate-400 italic">Historial de evoluciones del paciente</span>
+                </div>
+
+                <!-- RESUMEN DEL EXPEDIENTE NOSQL -->
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    <!-- ANTECEDENTES Y SUSTANCIAS -->
+                    <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+                        <h4 class="text-xs font-extrabold text-teal-700 uppercase tracking-wider border-b border-slate-100 pb-2">Antecedentes & Consumo</h4>
+                        <div>
+                            <p class="text-xs text-slate-400 font-medium">Sustancias de consumo:</p>
+                            <div id="timeline-substances" class="flex flex-wrap gap-1.5 mt-1">
+                                <!-- Dinámico -->
+                            </div>
+                        </div>
+                        <div>
+                            <p class="text-xs text-slate-400 font-medium">Padecimientos & Alergias:</p>
+                            <div id="timeline-conditions" class="text-xs text-slate-700 mt-1 font-medium space-y-1">
+                                <!-- Dinámico -->
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- PLAN DE TRATAMIENTO POR FASES -->
+                    <div class="md:col-span-2 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+                        <h4 class="text-xs font-extrabold text-teal-700 uppercase tracking-wider border-b border-slate-100 pb-2">Plan de Tratamiento Personalizado (Fases Array)</h4>
+                        <div id="timeline-treatment-phases" class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <!-- Dinámico -->
+                        </div>
+                    </div>
+                </div>
+
+                <!-- LÍNEA DEL TIEMPO (TIMELINE DE BITÁCORAS) -->
+                <div class="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-6">
+                    <h4 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                        <i class="fa-solid fa-stream text-teal-600"></i>
+                        <span>Línea del Tiempo de Bitácoras de Evolución</span>
+                    </h4>
+
+                    <div id="timeline-logs-container" class="relative pl-6 border-l-2 border-teal-100 space-y-6">
+                        <!-- Items de Timeline generados por JS -->
+                    </div>
+                </div>
+            </section>

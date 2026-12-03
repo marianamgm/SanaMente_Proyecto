@@ -14,12 +14,11 @@ describe('App', () => {
     expect(app).toBeTruthy();
   });
 
-  it('should render the SanaMente demo', async () => {
+  it('should render the SanaMente screen components', () => {
     const fixture = TestBed.createComponent(App);
-    await fixture.whenStable();
     const compiled = fixture.nativeElement as HTMLElement;
-    const demo = compiled.querySelector('iframe.sanamente-demo');
-    expect(demo?.getAttribute('src')).toBe('sanamente-demo.html');
-    expect(demo?.getAttribute('title')).toBe('Sistema SanaMente');
+    expect(compiled.querySelector('app-patient-directory')).toBeTruthy();
+    expect(compiled.querySelector('app-internment')).toBeTruthy();
+    expect(compiled.querySelector('app-clinical-timeline')).toBeTruthy();
   });
 });
