@@ -8,7 +8,7 @@ export function initializeSanamenteDemo(): void {
             try {
                 response = await fetch(`${API_BASE_URL}${path}`, {
                     ...options,
-                    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }
+                    headers: { 'Content-Type': 'application/json', ...(sessionStorage.getItem('sanamente.accessToken') ? { Authorization: `Bearer ${sessionStorage.getItem('sanamente.accessToken')}` } : {}), ...(options.headers || {}) }
                 });
             } catch (error) {
                 throw new Error('No se pudo conectar con el backend. Verifica que esté activo en http://localhost:3000.');
@@ -50,6 +50,7 @@ export function initializeSanamenteDemo(): void {
                 { id: 4, name: "Ing. Carlos Mendoza", email: "carlos.mendoza@gmail.com", role: "Tutor", spec: "Tutor de Carlos Mendoza Jr.", shift: "N/A" },
                 { id: 5, name: "Sra. Beatriz Juárez", email: "b.juarez@outlook.com", role: "Tutor", spec: "Tutor de Laura Gómez", shift: "N/A" }
             ],
+            tutors: [],
 
             // TABLA SQL: PACIENTES
             patients: [
@@ -108,7 +109,8 @@ export function initializeSanamenteDemo(): void {
         };
 
         let activeRole = "Administrador";
-        let activeUserId = 1;
+        let activeUserId = null;
+        let activePatientId = null;
         const roleProfiles = {
             "Administrador": { userId: 1, name: "Dra. Claudia Morales", displayRole: "Administrador", initials: "CM" },
             "Médico": { userId: 2, name: "Dr. Roberto Silva", displayRole: "Médico Adictólogo", initials: "RS" },
@@ -116,10 +118,11 @@ export function initializeSanamenteDemo(): void {
             "Tutor": { userId: 4, name: "Ing. Carlos Mendoza", displayRole: "Tutor Familiar", initials: "CM" }
         };
         const roleScreens = {
-            "Administrador": ["screen-2", "screen-3", "screen-4", "screen-5", "screen-6", "screen-7"],
-            "Médico": ["screen-2", "screen-5", "screen-6"],
-            "Psicólogo": ["screen-2", "screen-5", "screen-6"],
-            "Tutor": ["screen-8"]
+            administrador: ['screen-2', 'screen-3', 'screen-4', 'screen-5', 'screen-6', 'screen-7'],
+            medico: ['screen-2', 'screen-5', 'screen-6'],
+            psicologo: ['screen-2', 'screen-5', 'screen-6'],
+            tutor: ['screen-8'],
+            paciente: ['screen-8']
         };
         let chartOccupancy = null;
         let chartPayments = null;
@@ -130,20 +133,107 @@ export function initializeSanamenteDemo(): void {
             renderSpecialistsGrid();
             renderPaymentsTable();
             initCharts();
-            await loadPatientsFromDatabase();
-            const initialPatientId = document.getElementById('timeline-patient-select').value;
-            if (initialPatientId) await loadPatientTimeline(initialPatientId);
+            if (!sessionStorage.getItem('sanamente.accessToken')) return;
+            try {
+                const { user } = await apiRequest('/auth/me');
+                setActiveRole(user.role, user);
+                await loadPatientsFromDatabase();
+                if (activeRole === 'Administrador') {
+                    await loadTutorsFromDatabase();
+                    await loadSpecialistsFromDatabase();
+                    await loadFinancialReportFromDatabase();
+                }
+                document.getElementById('login-screen').classList.add('hidden');
+                if (activeRole === 'Tutor' || activeRole === 'Paciente') renderFamilyDashboard();
+                else {
+                    const initialPatientId = document.getElementById('timeline-patient-select').value;
+                    if (initialPatientId) await loadPatientTimeline(initialPatientId);
+                }
+            } catch (error) {
+                sessionStorage.removeItem('sanamente.accessToken');
+                sessionStorage.removeItem('sanamente.refreshToken');
+                console.warn('La sesión guardada ya no es válida:', error.message);
+            }
         };
-
         async function loadPatientsFromDatabase() {
             try {
                 const response = await apiRequest('/sql/pacientes');
-                if (!Array.isArray(response.data) || response.data.length === 0) return;
+                if (!Array.isArray(response.data)) return;
                 mockData.patients = response.data;
                 renderPatientsGrid();
                 renderPatientSelectors();
             } catch (error) {
                 console.error('No se pudieron cargar los pacientes guardados:', error);
+                mockData.patients = [];
+                renderPatientsGrid();
+                renderPatientSelectors();
+                throw error;
+            }
+        }
+
+        async function loadTutorsFromDatabase() {
+            const select = document.getElementById('sql-tutor-select');
+            try {
+                const response = await apiRequest('/sql/tutores');
+                mockData.tutors = Array.isArray(response.data) ? response.data : [];
+                select.replaceChildren();
+                if (!mockData.tutors.length) {
+                    select.add(new Option('No hay tutores registrados', ''));
+                    select.disabled = true;
+                    return;
+                }
+                mockData.tutors.forEach(tutor => {
+                    select.add(new Option(`${tutor.nombre} (Tutor ID: ${tutor.id})`, tutor.id));
+                });
+                select.disabled = false;
+            } catch (error) {
+                select.replaceChildren(new Option('No se pudieron cargar los tutores', ''));
+                select.disabled = true;
+                console.error('No se pudieron cargar los tutores registrados:', error);
+                throw error;
+            }
+        }
+
+        async function loadSpecialistsFromDatabase() {
+            try {
+                const response = await apiRequest('/sql/especialistas');
+                if (Array.isArray(response.data)) {
+                    mockData.users = response.data;
+                    renderSpecialistsGrid();
+                }
+            } catch (error) {
+                console.error('No se pudieron cargar los especialistas registrados:', error);
+            }
+        }
+
+        async function loadFinancialReportFromDatabase() {
+            try {
+                const response = await apiRequest('/sql/reportes/finanzas');
+                if (!Array.isArray(response.data)) return;
+                const databasePayments = response.data.flatMap(contract => (contract.cuotas || []).map(payment => ({
+                    id: payment.id,
+                    patientName: contract.paciente?.nombre || 'Paciente no identificado',
+                    tutorName: contract.tutor?.nombre || 'Tutor no identificado',
+                    amount: Number(payment.monto || 0),
+                    dueDate: payment.fecha_vencimiento,
+                    status: String(payment.estado || '').toLowerCase() === 'pagada' ? 'Pagado' : 'Pendiente',
+                    method: payment.metodo || 'No especificado'
+                })));
+                const tutorByPatientId = new Map(response.data
+                    .filter(contract => contract.paciente?.id && contract.tutor?.nombre)
+                    .map(contract => [String(contract.paciente.id), contract.tutor.nombre]));
+                mockData.patients.forEach(patient => {
+                    const tutorName = tutorByPatientId.get(String(patient.id));
+                    if (tutorName) patient.tutorName = tutorName;
+                });
+                renderPatientsGrid();
+                if (databasePayments.length) {
+                    mockData.payments = databasePayments;
+                    renderPaymentsTable();
+                    updateChartsData();
+                }
+            } catch (error) {
+                console.error('No se pudieron cargar las cuotas guardadas:', error);
             }
         }
 
@@ -168,60 +258,130 @@ export function initializeSanamenteDemo(): void {
                 }
             });
         }
-        function autoFillLogin() {
-            const val = document.getElementById('login-user-select').value;
-            const emailInput = document.getElementById('login-email');
-            
-            if(val === 'admin') emailInput.value = "c.morales@sanamente.org";
-            if(val === 'medico') emailInput.value = "r.silva@sanamente.org";
-            if(val === 'psicologo') emailInput.value = "m.rios@sanamente.org";
-            if(val === 'tutor') emailInput.value = "carlos.mendoza@gmail.com";
+        function showLoginForm() {
+            document.getElementById('login-form').classList.remove('hidden');
+            document.getElementById('register-form').classList.add('hidden');
         }
 
-        function handleLogin(e) {
-            e.preventDefault();
-            const val = document.getElementById('login-user-select').value;
-            const loginRoles = {
-                admin: "Administrador",
-                medico: "Médico",
-                psicologo: "Psicólogo",
-                tutor: "Tutor"
-            };
+        function showRegisterForm() {
+            document.getElementById('login-form').classList.add('hidden');
+            document.getElementById('register-form').classList.remove('hidden');
+            updateRegistrationFields();
+        }
 
-            setActiveRole(loginRoles[val]);
-            document.getElementById('login-screen').classList.add('hidden');
-            showToast(`Bienvenido/a. Sesión iniciada con rol de ${activeRole}`);
+        function updateRegistrationFields() {
+            const role = document.getElementById('register-role').value;
+            document.getElementById('patient-link-fields').classList.toggle('hidden', role !== 'Paciente');
+            document.getElementById('register-name-row').classList.toggle('hidden', role === 'Paciente');
+            const requiresClinicCode = ['Administrador', 'Medico', 'Psicologo'].includes(role);
+            document.getElementById('admin-code-row').classList.toggle('hidden', !requiresClinicCode);
+            document.getElementById('register-name').required = role !== 'Paciente';
+            document.getElementById('register-patient-id').required = role === 'Paciente';
+            document.getElementById('register-patient-dob').required = role === 'Paciente';
+            document.getElementById('register-admin-code').required = requiresClinicCode;
+        }
+
+        async function handleRegister(e) {
+            e.preventDefault();
+            const form = e.currentTarget;
+            const password = document.getElementById('register-password').value;
+            if (password !== document.getElementById('register-password-confirm').value) {
+                showToast('Las contraseñas no coinciden.');
+                return;
+            }
+            const payload = {
+                name: document.getElementById('register-name').value,
+                email: document.getElementById('register-email').value,
+                phone: document.getElementById('register-phone').value,
+                password,
+                role: document.getElementById('register-role').value,
+                patientId: document.getElementById('register-patient-id').value,
+                birthDate: document.getElementById('register-patient-dob').value,
+                adminCode: document.getElementById('register-admin-code').value
+            };
+            setFormBusy(form, true, 'Creando cuenta...');
+            try {
+                const result = await apiRequest('/auth/register', { method: 'POST', body: JSON.stringify(payload) });
+                document.getElementById('login-email').value = result.user.email;
+                document.getElementById('login-pass').value = '';
+                form.reset();
+                showLoginForm();
+                updateRegistrationFields();
+                showToast('Cuenta creada. Inicia sesión con tu correo y contraseña.');
+            } catch (error) {
+                showFormError(error);
+            } finally {
+                setFormBusy(form, false);
+            }
+        }
+
+        async function handleLogin(e) {
+            e.preventDefault();
+            const form = e.currentTarget;
+            setFormBusy(form, true, 'Validando cuenta...');
+            try {
+                const result = await apiRequest('/auth/login', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        email: document.getElementById('login-email').value,
+                        password: document.getElementById('login-pass').value
+                    })
+                });
+                sessionStorage.setItem('sanamente.accessToken', result.accessToken);
+                sessionStorage.setItem('sanamente.refreshToken', result.refreshToken);
+                setActiveRole(result.user.role, result.user);
+                await loadPatientsFromDatabase();
+                if (activeRole === 'Administrador') {
+                    await loadTutorsFromDatabase();
+                    await loadSpecialistsFromDatabase();
+                    await loadFinancialReportFromDatabase();
+                }
+                document.getElementById('login-screen').classList.add('hidden');
+                if (activeRole === 'Tutor' || activeRole === 'Paciente') renderFamilyDashboard();
+                else {
+                    const patientId = document.getElementById('timeline-patient-select').value;
+                    if (patientId) await loadPatientTimeline(patientId);
+                }
+                showToast(`Bienvenido/a, ${result.user.name}.`);
+            } catch (error) {
+                showFormError(error);
+            } finally {
+                setFormBusy(form, false);
+            }
         }
 
         function logout() {
+            sessionStorage.removeItem('sanamente.accessToken');
+            sessionStorage.removeItem('sanamente.refreshToken');
             document.getElementById('login-screen').classList.remove('hidden');
+            showLoginForm();
+            document.getElementById('login-pass').value = '';
         }
 
-        function changeRole(newRole) {
-            setActiveRole(newRole);
-            showToast(`Simulador: Cambiado a Rol de ${activeRole}`);
-        }
-
-        function setActiveRole(role) {
-            const profile = roleProfiles[role];
-            if(!profile) return;
-
+        function setActiveRole(role, profile) {
+            if (!profile) return;
             activeRole = role;
-            activeUserId = profile.userId;
-            document.getElementById('role-selector').value = role;
-            updateUserInfo(profile.name, profile.displayRole, profile.initials);
-            updateRoleVisuals(activeRole);
+            activeUserId = profile.id;
+            activePatientId = profile.patientId || null;
+            if (role === 'Tutor' || role === 'Paciente') mockData.patients = [];
+            const initials = String(profile.name || 'U').split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase();
+            document.getElementById('role-selector').innerText = `Rol: ${role}`;
+            updateUserInfo(profile.name, role, initials);
             applyRolePermissions();
+        }
+        function roleKey(role) {
+            return String(role || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
         }
 
         function updateRoleVisuals(role) {
             const roleIcons = {
-                "Administrador": "bi-person-gear",
-                "Médico": "bi-heart-pulse",
-                "Psicólogo": "bi-brain",
-                "Tutor": "bi-people"
+                administrador: 'bi-person-gear',
+                medico: 'bi-heart-pulse',
+                psicologo: 'bi-brain',
+                tutor: 'bi-people',
+                paciente: 'bi-user'
             };
-            const iconClass = roleIcons[role] || "bi-person-badge";
+            const iconClass = roleIcons[roleKey(role)] || 'bi-person-badge';
             document.getElementById('role-selector-icon').className = `bi ${iconClass} mr-1`;
             document.getElementById('active-role-icon').className = `bi ${iconClass} mr-1`;
             document.getElementById('active-role-text').innerText = `Rol Activo: ${role}`;
@@ -235,25 +395,25 @@ export function initializeSanamenteDemo(): void {
 
         function applyRolePermissions() {
             updateRoleVisuals(activeRole);
-            const allowedScreens = roleScreens[activeRole] || roleScreens["Administrador"];
+            const allowedScreens = roleScreens[roleKey(activeRole)] || roleScreens.administrador;
 
             ["screen-2", "screen-3", "screen-4", "screen-5", "screen-6", "screen-7", "screen-8"].forEach(screenId => {
                 const navButton = document.getElementById(`nav-${screenId}`);
                 if(navButton) navButton.classList.toggle('hidden', !allowedScreens.includes(screenId));
             });
 
-            document.getElementById('nav-heading').innerText = activeRole === "Tutor" ? "Portal familiar" : "Módulos del Sistema";
+            document.getElementById('nav-heading').innerText = (activeRole === "Tutor" || activeRole === "Paciente") ? "Portal familiar" : "Módulos del Sistema"
             document.querySelector('#nav-screen-2 span').innerText = activeRole === "Administrador" ? "2. Directorio de Pacientes" : "Mis pacientes";
             document.querySelector('#nav-screen-5 span').innerText = "Bitácoras clínicas";
             document.querySelector('#nav-screen-6 span').innerText = "Expedientes clínicos";
 
-            if(activeRole === "Tutor") renderFamilyDashboard();
+            if(activeRole === "Tutor" || activeRole === "Paciente") renderFamilyDashboard();
             navigateTo(allowedScreens[0]);
         }
 
         // --- NAVEGACIÓN SPA ---
         function navigateTo(screenId) {
-            const allowedScreens = roleScreens[activeRole] || roleScreens["Administrador"];
+            const allowedScreens = roleScreens[roleKey(activeRole)] || roleScreens.administrador;
             if(!allowedScreens.includes(screenId)) screenId = allowedScreens[0];
 
             // Ocultar todas las pantallas
@@ -290,9 +450,11 @@ export function initializeSanamenteDemo(): void {
             }
         }
 
-        function renderFamilyDashboard() {
+        async function renderFamilyDashboard() {
             const dashboard = document.getElementById('family-dashboard');
-            const patient = mockData.patients.find(p => p.tutorId === activeUserId);
+            const patient = activeRole === 'Paciente'
+                ? mockData.patients.find(p => String(p.id) === String(activePatientId))
+                : mockData.patients.find(p => String(p.tutorId) === String(activeUserId));
 
             if(!patient) {
                 dashboard.innerHTML = `
@@ -304,9 +466,14 @@ export function initializeSanamenteDemo(): void {
                 return;
             }
 
-            const record = mockData.clinicalRecords[patient.id];
-            const phases = record ? record.phases : [];
-            const payments = mockData.payments.filter(p => p.patientName === patient.name);
+            let record = null;
+            try {
+                record = await apiRequest(`/nosql/expedientes/${encodeURIComponent(patient.id)}/timeline`);
+            } catch (error) {
+                record = { antecedentes: {}, timeline: [], error: error.message };
+            }
+            const phases = record.antecedentes?.fases || [];
+            const payments = mockData.payments.filter(payment => String(payment.patientName) === String(patient.name));
             const phaseCards = phases.map(phase => `
                 <div class="bg-slate-50 p-4 rounded-xl border border-slate-200">
                     <p class="font-bold text-slate-800 text-sm">${phase.name}</p>
@@ -324,6 +491,14 @@ export function initializeSanamenteDemo(): void {
                     <td class="px-4 py-3 ${payment.status === "Pagado" ? "text-emerald-700" : "text-amber-700"} font-semibold">${payment.status}</td>
                 </tr>
             `).join('');
+            const logRows = (record.timeline || []).map(log => `
+                <article class="bg-slate-50 p-4 rounded-xl border border-slate-200">
+                    <div class="flex justify-between gap-3"><strong class="text-sm text-slate-800">${log.fecha ? new Date(log.fecha).toLocaleString('es-MX') : 'Bitácora clínica'}</strong><span class="text-xs font-bold text-teal-700">Ansiedad: ${log.nivelAnsiedad ?? 'N/D'} / 10</span></div>
+                    <p class="text-sm text-slate-700 mt-2">${log.notasTerapia || 'Sin notas de terapia.'}</p>
+                    <p class="text-xs text-slate-500 mt-2">Medicamentos: ${(log.medicamentos || []).map(m => m.nombre).join(', ') || 'Ninguno'}</p>
+                    <p class="text-xs text-amber-700 mt-2">${log.crisis?.descripcion || 'Sin crisis reportadas.'}</p>
+                </article>
+            `).join('');
 
             dashboard.innerHTML = `
                 <section class="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
@@ -339,6 +514,10 @@ export function initializeSanamenteDemo(): void {
                     <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                         ${phaseCards || '<p class="text-sm text-slate-500">Aún no hay fases de tratamiento registradas.</p>'}
                     </div>
+                </section>
+                <section class="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+                    <div><h3 class="font-bold text-slate-900">Bitácora del paciente</h3><p class="text-xs text-slate-500 mt-1">Seguimiento clínico del paciente relacionado con tu cuenta.</p></div>
+                    ${logRows || `<p class="text-sm ${record.error ? 'text-rose-600' : 'text-slate-500'}">${record.error || 'No hay bitácoras registradas para este paciente.'}</p>`}
                 </section>
                 <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
                     <div class="p-5">
@@ -394,7 +573,7 @@ export function initializeSanamenteDemo(): void {
                         </button>
                         <button onclick="navigateTo('screen-5')" class="py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition">
                             + Bitacora</button>
-                        ${p.hasAdmission && p.status !== 'Alta'
+                        ${activeRole === 'Administrador' && p.hasAdmission && p.status !== 'Alta'
                             ? `<button onclick="dischargePatient(${p.id})" class="w-full py-2 bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-700 text-xs font-bold rounded-xl transition"><i class="fa-solid fa-user-check mr-1"></i>Dar de alta medica</button>`
                             : p.status === 'Alta'
                                 ? '<span class="w-full py-2 text-center bg-blue-50 text-blue-700 text-xs font-bold rounded-xl">Alta medica</span>'
@@ -446,9 +625,15 @@ export function initializeSanamenteDemo(): void {
             mockData.users.filter(u => u.role !== 'Tutor').forEach(spec => {
                 const card = document.createElement('div');
                 card.className = "bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex items-center gap-4";
+                const initials = spec.name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase();
+                const specialistRole = roleKey(spec.role);
+                const photoNumber = specialistRole === 'medico' ? 1 : specialistRole === 'psicologo' ? 2 : null;
+                const localPhotoUrl = photoNumber ? `/fotos-especialistas/especialista-${photoNumber}.jpg` : '';
+                const fallbackPhotoUrl = `https://api.dicebear.com/9.x/personas/svg?seed=${encodeURIComponent(spec.email || spec.name)}&backgroundColor=0d9488,1e40af`;
                 card.innerHTML = `
-                    <div class="w-14 h-14 rounded-2xl bg-gradient-to-tr from-cobalt-800 to-teal-600 text-white flex items-center justify-center font-extrabold text-lg shadow-md shrink-0">
-                        ${spec.name.split(' ').map(n=>n[0]).join('').substring(0,2)}
+                    <div class="relative w-16 h-16 shrink-0">
+                        ${localPhotoUrl ? `<img src="${localPhotoUrl}" alt="Foto de ${spec.name}" class="w-16 h-16 rounded-2xl object-cover bg-slate-100 shadow-md" loading="lazy" onerror="if (!this.dataset.fallback) { this.dataset.fallback = 'true'; this.src = '${fallbackPhotoUrl}'; } else { this.classList.add('hidden'); this.nextElementSibling.classList.remove('hidden'); }">` : ''}
+                        <div class="${localPhotoUrl ? 'hidden' : 'flex'} w-16 h-16 rounded-2xl bg-gradient-to-tr from-cobalt-800 to-teal-600 text-white items-center justify-center font-extrabold text-lg shadow-md">${initials}</div>
                     </div>
                     <div class="min-w-0 flex-1">
                         <span class="text-[10px] bg-cobalt-50 text-cobalt-800 font-bold px-2 py-0.5 rounded border border-cobalt-200">${spec.role}</span>
@@ -470,19 +655,19 @@ export function initializeSanamenteDemo(): void {
             const name = document.getElementById('sql-patient-name').value;
             const dob = document.getElementById('sql-patient-dob').value;
             const tutorSelect = document.getElementById('sql-tutor-select');
-            const tutorName = tutorSelect.options[tutorSelect.selectedIndex].text.split('(')[0].trim();
+            const selectedTutor = mockData.tutors.find(tutor => String(tutor.id) === String(tutorSelect.value));
+            if (!selectedTutor) {
+                setFormBusy(form, false);
+                showToast('Selecciona un tutor registrado antes de continuar.');
+                return;
+            }
+            const tutorName = selectedTutor.nombre;
             const treatment = document.getElementById('sql-treatment-type').value;
             const amount = parseFloat(document.getElementById('sql-fee-amount').value);
             const releaseDate = document.getElementById('sql-release-date').value;
             const today = new Date().toISOString().slice(0, 10);
-            const userOptions = {
-                '4': { nombre: 'Ing. Carlos Mendoza', email: 'carlos.mendoza@gmail.com' },
-                '5': { nombre: 'Sra. Beatriz Juárez', email: 'b.juarez@outlook.com' },
-                '6': { nombre: 'Lic. Fernando Castro', email: 'f.castro@sanamente.org' }
-            };
-            const selectedUser = userOptions[tutorSelect.value];
             const payload = {
-                user: { ...selectedUser, telefono: null },
+                user: { id: selectedTutor.id, nombre: selectedTutor.nombre, email: selectedTutor.email, telefono: selectedTutor.telefono },
                 patient: { nombre: name, fechaNacimiento: dob, diagnostico: treatment },
                 stay: { fechaIngreso: today, fechaSalida: releaseDate, estado: 'activo' },
                 contract: { montoTotal: amount, fechaInicio: today, fechaFin: releaseDate, estado: 'vigente' },
@@ -717,7 +902,10 @@ export function initializeSanamenteDemo(): void {
 
         // --- CHART.JS INICIALIZACIÓN Y UPDATE ---
         function initCharts() {
-            if (typeof Chart === 'undefined') return;
+            if (typeof Chart === 'undefined') {
+                renderFallbackCharts();
+                return;
+            }
             // Ocupación
             const ctx1 = document.getElementById('occupancyChart').getContext('2d');
             chartOccupancy = new Chart(ctx1, {
@@ -764,10 +952,44 @@ export function initializeSanamenteDemo(): void {
 
         function updateChartsData() {
             if(chartPayments) {
-                // Actualizar aleatoriamente para reflejar los cambios
-                chartPayments.data.datasets[0].data = [25000, 0, 12500];
-                chartPayments.data.datasets[1].data = [0, 12500, 0];
+                const tutors = [...new Set(mockData.payments.map(payment => payment.tutorName))];
+                chartPayments.data.labels = tutors;
+                chartPayments.data.datasets[0].data = tutors.map(tutor => mockData.payments.filter(payment => payment.tutorName === tutor && payment.status === 'Pagado').reduce((sum, payment) => sum + payment.amount, 0));
+                chartPayments.data.datasets[1].data = tutors.map(tutor => mockData.payments.filter(payment => payment.tutorName === tutor && payment.status === 'Pendiente').reduce((sum, payment) => sum + payment.amount, 0));
                 chartPayments.update();
+            } else {
+                renderFallbackCharts();
+            }
+        }
+
+        function renderFallbackCharts() {
+            const occupancy = document.getElementById('occupancyChart');
+            const payments = document.getElementById('paymentsChart');
+            if (occupancy) {
+                occupancy.parentElement.innerHTML = `
+                    <svg id="occupancyChart" viewBox="0 0 320 220" class="w-full h-full" role="img" aria-label="Ocupación por tipo de tratamiento">
+                        <g transform="translate(160 100) rotate(-90)">
+                            <circle r="66" fill="none" stroke="#e2e8f0" stroke-width="28" />
+                            <circle r="66" fill="none" stroke="#1e40af" stroke-width="28" stroke-dasharray="276 415" />
+                            <circle r="66" fill="none" stroke="#0d9488" stroke-width="28" stroke-dasharray="138 415" stroke-dashoffset="-276" />
+                            <circle r="66" fill="none" stroke="#f59e0b" stroke-width="28" stroke-dasharray="55 415" stroke-dashoffset="-414" />
+                        </g>
+                        <text x="160" y="96" text-anchor="middle" class="fill-slate-800" font-size="24" font-weight="800">17</text>
+                        <text x="160" y="116" text-anchor="middle" class="fill-slate-500" font-size="11">camas ocupadas</text>
+                        <g font-size="11" class="fill-slate-600"><circle cx="28" cy="192" r="5" fill="#1e40af"/><text x="40" y="196">Residencial</text><circle cx="132" cy="192" r="5" fill="#0d9488"/><text x="144" y="196">Desintoxicación</text><circle cx="260" cy="192" r="5" fill="#f59e0b"/><text x="272" y="196">Ambulatorio</text></g>
+                    </svg>`;
+            }
+            if (payments) {
+                const paid = mockData.payments.filter(p => p.status === 'Pagado').reduce((sum, p) => sum + p.amount, 0);
+                const pending = mockData.payments.filter(p => p.status === 'Pendiente').reduce((sum, p) => sum + p.amount, 0);
+                const scale = 150 / Math.max(paid, pending, 1);
+                payments.parentElement.innerHTML = `
+                    <svg id="paymentsChart" viewBox="0 0 420 220" class="w-full h-full" role="img" aria-label="Estado de pagos de cuotas">
+                        <line x1="42" y1="180" x2="405" y2="180" stroke="#cbd5e1"/><rect x="85" y="${180 - paid * scale}" width="70" height="${paid * scale}" rx="6" fill="#0d9488"/><rect x="190" y="${180 - pending * scale}" width="70" height="${pending * scale}" rx="6" fill="#f59e0b"/>
+                        <text x="120" y="198" text-anchor="middle" class="fill-slate-600" font-size="11">Pagado</text><text x="225" y="198" text-anchor="middle" class="fill-slate-600" font-size="11">Pendiente</text>
+                        <text x="120" y="${170 - paid * scale}" text-anchor="middle" class="fill-slate-700" font-size="11" font-weight="700">$${paid.toLocaleString()} MXN</text><text x="225" y="${170 - pending * scale}" text-anchor="middle" class="fill-slate-700" font-size="11" font-weight="700">$${pending.toLocaleString()} MXN</text>
+                        <g font-size="11" class="fill-slate-600"><circle cx="300" cy="70" r="5" fill="#0d9488"/><text x="312" y="74">Pagado</text><circle cx="300" cy="96" r="5" fill="#f59e0b"/><text x="312" y="100">Pendiente</text></g>
+                    </svg>`;
             }
         }
 
@@ -783,10 +1005,10 @@ export function initializeSanamenteDemo(): void {
     
 
     Object.assign(window, {
-        autoFillLogin, handleLogin, logout, changeRole, navigateTo,
-        toggleMobileSidebar, filterPatientsList, dischargePatient,
-        processInternmentTransaction, addMedicationTag, addCustomNoSQLField,
-        saveNoSQLLog, loadPatientTimeline, simulatePayment
+        handleLogin, handleRegister, logout, showLoginForm, showRegisterForm,
+        updateRegistrationFields, navigateTo, toggleMobileSidebar, filterPatientsList,
+        dischargePatient, processInternmentTransaction, addMedicationTag,
+        addCustomNoSQLField, saveNoSQLLog, loadPatientTimeline, simulatePayment
     });
     void bootDemo();
 }
