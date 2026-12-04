@@ -1,7 +1,7 @@
 // @ts-nocheck
 export function initializeSanamenteDemo(): void {
 
-        const API_BASE_URL = 'http://localhost:3000/api';
+        const API_BASE_URL = 'https://sanamente-backend.onrender.com/api';
 
         async function apiRequest(path, options = {}) {
             let response;
